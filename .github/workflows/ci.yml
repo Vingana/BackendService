@@ -1,0 +1,63 @@
+name: Build & Deploy .NET 9 WebApp to Azure Container App
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      AZURE_STORAGE_CONNECTION_STRING: ${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore WebApp/WebApp.sln
+
+      - name: Build
+        run: dotnet build WebApp/WebApp.sln --no-restore --configuration Release
+
+      - name: Run tests
+        run: dotnet test WebApp/WebApp.sln --no-build --configuration Release --verbosity normal
+
+      - name: Publish (optional validation)
+        run: dotnet publish WebApp/WebApp/WebApp.csproj -c Release -o ./publish
+
+      - name: Login to Azure Container Registry (via admin user)
+        run: echo "${{ secrets.REGISTRY_PASSWORD }}" | docker login wowcharactersregistry.azurecr.io -u ${{ secrets.REGISTRY_USERNAME }} --password-stdin
+
+      - name: Build & push Docker image to ACR
+        run: |
+          docker build -t wowcharactersregistry.azurecr.io/my-webapp-image:latest -f Dockerfile .
+          docker push wowcharactersregistry.azurecr.io/my-webapp-image:latest
+
+      - name: Login to Azure
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy to Azure Container App (with retry)
+        run: |
+          for i in {1..5}; do
+            echo "Attempt $i to deploy..."
+            az containerapp update --name wowcharacters-app --resource-group webApp \
+              --image wowcharactersregistry.azurecr.io/my-webapp-image:latest && break
+            echo "Deploy failed, retrying in 20 seconds..."
+            sleep 20
+          done
+
+
+      - name: Confirm deployed image
+        run: |
+          az containerapp show --name wowcharacters-app --resource-group webApp \
+            --query properties.template.containers[0].image
